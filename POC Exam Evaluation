@@ -1,0 +1,167 @@
+!pip -q install PyPDF2 # Install the PyPDF2 package
+# Install Tesseract and dependencies
+!apt-get install -q -y tesseract-ocr
+!apt-get install -q -y poppler-utils
+# Install Python libraries
+!pip install -q pytesseract pdf2image opencv-python-headless pillow numpy
+
+from google.colab import files
+import PyPDF2
+from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+from gensim.models import Word2Vec, Doc2Vec
+from gensim.models.doc2vec import TaggedDocument
+from gensim.utils import simple_preprocess
+from gensim.corpora.dictionary import Dictionary
+from gensim.models import LdaModel
+from sklearn.decomposition import TruncatedSVD
+import numpy as np
+import nltk
+from nltk.corpus import stopwords
+# Import necessary libraries
+from pdf2image import convert_from_path
+from PIL import Image
+import pytesseract
+import cv2
+
+print()
+
+import nltk
+nltk.download('stopwords') # Download stopwords data
+
+# Initialize NLTK stopwords
+stop_words = set(stopwords.words('english'))
+
+from gensim.utils import simple_preprocess
+
+def preprocess_text(text):
+    """
+    Tokenizes and preprocesses text for analysis.
+    """
+    tokens = simple_preprocess(text, deacc=True)  # Tokenize and remove punctuation
+    return tokens  # Return the list of tokens
+
+# Function to preprocess images
+def preprocess_image(image_path):
+    image = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
+    image = cv2.resize(image, None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR)
+    _, thresh = cv2.threshold(image, 128, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    denoised = cv2.fastNlMeansDenoising(thresh, h=30)
+    preprocessed_path = "preprocessed_image.png"
+    cv2.imwrite(preprocessed_path, denoised)
+    return preprocessed_path
+
+# Function to extract text from a single image
+def extract_text_from_image(image_path):
+    return pytesseract.image_to_string(Image.open(image_path), lang='eng', config='--psm 6')
+
+# Main function to process PDF and extract text
+def extract_text_from_pdf(pdf_path):
+    images = convert_from_path(pdf_path, dpi=300)
+    extracted_text = ""
+
+    for i, image in enumerate(images):
+        temp_image_path = f"page_{i + 1}.png"
+        image.save(temp_image_path, 'PNG')
+        preprocessed_path = preprocess_image(temp_image_path)
+        page_text = extract_text_from_image(preprocessed_path)
+        extracted_text += f"--- Page {i + 1} ---\n{page_text}\n"
+        print(f"Processed Page {i + 1}")
+
+    return extracted_text
+# --- Analysis Techniques ---
+def tfidf_similarity(doc1, doc2):
+    vectorizer = TfidfVectorizer()
+    tfidf_matrix = vectorizer.fit_transform([doc1, doc2])
+    return cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:2])[0][0]
+
+def bow_similarity(doc1, doc2):
+    vectorizer = CountVectorizer()
+    bow_matrix = vectorizer.fit_transform([doc1, doc2])
+    return cosine_similarity(bow_matrix[0:1], bow_matrix[1:2])[0][0]
+
+def lsa_similarity(doc1, doc2):
+    vectorizer = TfidfVectorizer()
+    tfidf_matrix = vectorizer.fit_transform([doc1, doc2])
+    lsa = TruncatedSVD(n_components=2)
+    lsa_matrix = lsa.fit_transform(tfidf_matrix)
+    return cosine_similarity(lsa_matrix[0:1], lsa_matrix[1:2])[0][0]
+
+def lda_similarity(doc1, doc2):
+    documents = [preprocess_text(doc1), preprocess_text(doc2)]
+    dictionary = Dictionary(documents)
+    corpus = [dictionary.doc2bow(doc) for doc in documents]
+    lda_model = LdaModel(corpus, num_topics=2, id2word=dictionary, passes=15)
+    vec1 = lda_model[corpus[0]]
+    vec2 = lda_model[corpus[1]]
+    dense_vec1 = np.zeros(lda_model.num_topics)
+    dense_vec2 = np.zeros(lda_model.num_topics)
+    for idx, value in vec1:
+        dense_vec1[idx] = value
+    for idx, value in vec2:
+        dense_vec2[idx] = value
+    return cosine_similarity([dense_vec1], [dense_vec2])[0][0]
+
+def word2vec_similarity(doc1, doc2):
+    sentences = [preprocess_text(doc1), preprocess_text(doc2)]
+    model = Word2Vec(sentences, vector_size=100, window=5, min_count=1, workers=4)
+
+    # Get word vectors for each document, handling cases where no words are found
+    vec1 = np.mean([model.wv[word] for word in sentences[0] if word in model.wv], axis=0)
+    vec2 = np.mean([model.wv[word] for word in sentences[1] if word in model.wv], axis=0)
+
+    # Check if either vec1 or vec2 is nan or empty and return 0 if so
+    if (np.isnan(vec1).any() or np.isnan(vec2).any() or vec1.size == 0 or vec2.size == 0):
+        return 0.0  # Return 0 if either vector is invalid
+
+    return cosine_similarity(vec1.reshape(1, -1), vec2.reshape(1, -1))[0][0] # Reshape to 2D to ensure cosine_similarity works
+    # return cosine_similarity([vec1], [vec2])[0][0]
+
+def doc2vec_similarity(doc1, doc2):
+    documents = [TaggedDocument(words=preprocess_text(doc1), tags=[0]),
+                 TaggedDocument(words=preprocess_text(doc2), tags=[1])]
+    model = Doc2Vec(vector_size=100, window=5, min_count=1, workers=4, epochs=40)
+    model.build_vocab(documents)
+    model.train(documents, total_examples=model.corpus_count, epochs=model.epochs)
+    vec1 = model.infer_vector(preprocess_text(doc1))
+    vec2 = model.infer_vector(preprocess_text(doc2))
+    return cosine_similarity([vec1], [vec2])[0][0]
+
+print()
+
+# --- Main Script ---
+pdf1_path = "/content/AnswerScript.pdf"
+# pdf2_path = "/content/Document6 (1).pdf"
+
+# Extract text from the uploaded PDF
+text1 = extract_text_from_pdf(pdf1_path)
+
+print("OCR completed! Extracted text saved to 'extracted_text.txt'")
+
+print()
+
+pdf2_path = "/content/Document14.pdf"
+ocr_text2 = extract_text_from_pdf(pdf2_path)
+print("OCR completed! Extracted text saved to 'extracted_text.txt'")
+
+pdf2_path = "/content/Document15.pdf"
+ocr_text2 = extract_text_from_pdf(pdf2_path)
+print("OCR completed! Extracted text saved to 'extracted_text.txt'")
+
+# Similarity Analysis
+tfidf_score = tfidf_similarity(text1, text2)
+bow_score = bow_similarity(text1, text2)
+lsa_score = lsa_similarity(text1, text2)
+lda_score = lda_similarity(text1, text2)
+word2vec_score = word2vec_similarity(text1, text2)
+doc2vec_score = doc2vec_similarity(text1, text2)
+
+print()
+
+# Output Results
+print(f"TF-IDF Similarity: {tfidf_score:.4f}")
+print(f"Bag-of-Words Similarity: {bow_score:.4f}")
+print(f"LSA Similarity: {lsa_score:.4f}")
+print(f"LDA Similarity: {lda_score:.4f}")
+print(f"Word2Vec Similarity: {word2vec_score:.4f}")
+print(f"Doc2Vec Similarity: {doc2vec_score:.4f}")
